@@ -425,6 +425,14 @@ def test_dockerfile_upgrades_apt_past_base_image_security_fix():
         "        apt \\\n        libapt-pkg6.0t64" in dockerfile
 
 
+def test_dockerfile_bootstraps_ubuntu_https_before_reading_package_indexes():
+    dockerfile = _dockerfile_instructions()
+    trust = dockerfile.index("COPY --from=go-base /etc/ssl/certs/ca-certificates.crt")
+    sources = dockerfile.index("s|^URIs: http://|URIs: https://|")
+    update = dockerfile.index("apt-get update --error-on=any")
+    assert trust < sources < update < dockerfile.index("apt-get install")
+
+
 def test_dockerfile_builds_go_tools_with_fixed_dependencies():
     """Require pinned Go toolchains, source revisions, and verified dependency versions."""
     dockerfile = (REPO_ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
@@ -433,7 +441,9 @@ def test_dockerfile_builds_go_tools_with_fixed_dependencies():
         "FROM golang:1.26.10-bookworm@"
         "sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af"
     )
-    assert dockerfile.count(go_builder) == 4
+    assert f"{go_builder} AS go-base" in dockerfile
+    for stage in ("gh-builder", "yq-builder", "tx-builder", "gosu-builder"):
+        assert f"FROM go-base AS {stage}" in dockerfile
     assert "ARG GH_VERSION=2.96.0" in dockerfile
     assert "ARG GH_COMMIT=b300f2ec7ec9dc9addc39b2ad88c54097ded7ca0" in dockerfile
     assert "ARG YQ_VERSION=4.53.3" in dockerfile
