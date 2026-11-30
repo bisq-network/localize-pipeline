@@ -1,4 +1,6 @@
-FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS gh-builder
+FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS go-base
+
+FROM go-base AS gh-builder
 
 ARG GH_VERSION=2.96.0
 ARG GH_COMMIT=b300f2ec7ec9dc9addc39b2ad88c54097ded7ca0
@@ -32,7 +34,7 @@ RUN go version -m /out/gh > /tmp/gh-buildinfo && \
     grep -E "golang[.]org/x/net[[:space:]]+v${X_NET_VERSION}([[:space:]]|$)" \
         /tmp/gh-buildinfo
 
-FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS yq-builder
+FROM go-base AS yq-builder
 
 ARG YQ_VERSION=4.53.3
 ARG YQ_COMMIT=1b9b4ac5187171d2e5e3129be0cfa827c7f9d53d
@@ -54,7 +56,7 @@ RUN /out/yq --version && \
     grep -E "golang[.]org/x/net[[:space:]]+v${X_NET_VERSION}([[:space:]]|$)" \
         /tmp/yq-buildinfo
 
-FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS tx-builder
+FROM go-base AS tx-builder
 
 ARG TX_VERSION=1.6.17
 ARG TX_COMMIT=30dac142446db7bd1919894e9eb93545f58cc980
@@ -82,7 +84,7 @@ RUN /out/tx --version && \
     grep -E "golang[.]org/x/net[[:space:]]+v${X_NET_VERSION}([[:space:]]|$)" \
         /tmp/tx-buildinfo
 
-FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS gosu-builder
+FROM go-base AS gosu-builder
 
 ARG GOSU_VERSION=1.19
 ARG GOSU_COMMIT=6456aaa0f3c854d199d0f037f068eb97515b7513
@@ -108,10 +110,14 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
 
+# The Ubuntu base lacks CA certificates until its first package install.
+COPY --from=go-base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
 # Install system dependencies and clean up in a single layer. Every package,
 # Python included, comes from the Ubuntu archive of the pinned base image.
 # The build adds no PPA, so a Launchpad outage cannot block it.
-RUN apt-get update && \
+RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/ubuntu.sources && \
+    apt-get update --error-on=any && \
     apt-get install -y --no-install-recommends --only-upgrade \
         apt \
         libapt-pkg6.0t64 && \
