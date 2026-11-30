@@ -266,6 +266,11 @@ class ReviewComparison:
     head: Path
     added_paths: frozenset[str]
 
+    def __post_init__(self) -> None:
+        for root in (self.base, self.head):
+            if root.is_symlink() or not root.is_dir():
+                raise EvidenceError("Review checkout is not a regular directory.")
+
 
 def _key_at_line(lines: Sequence[dict], line: int) -> str | None:
     for entry in lines:
@@ -325,6 +330,8 @@ def _localization_payload(
     encoder = json.JSONEncoder(ensure_ascii=False)
     normalized_paths: list[str] = []
     locales: list[str] = []
+    review_base = comparison.base.resolve()
+    review_head = comparison.head.resolve()
     for raw_path in paths:
         path, target_file = _safe_relative_file(
             raw_path,
@@ -354,15 +361,15 @@ def _localization_payload(
             target_lines, target_values = adapter.parse_file(str(target_file))
             _, source_values = adapter.parse_file(str(source_file))
             reviewed_lines, reviewed_values = target_lines, target_values
-            if comparison.head != repo_root:
+            if review_head != repo_root:
                 _, reviewed_file = _safe_relative_file(
-                    path, repo_root=comparison.head, max_bytes=max_file_bytes,
+                    path, repo_root=review_head, max_bytes=max_file_bytes,
                 )
                 reviewed_lines, reviewed_values = adapter.parse_file(str(reviewed_file))
             before = {}
             if path not in comparison.added_paths:
                 _, base_file = _safe_relative_file(
-                    path, repo_root=comparison.base, max_bytes=max_file_bytes,
+                    path, repo_root=review_base, max_bytes=max_file_bytes,
                 )
                 _, before = adapter.parse_file(str(base_file))
         except (OSError, UnicodeDecodeError, ValueError) as exc:

@@ -617,3 +617,27 @@ def test_only_reviewed_values_count_toward_the_bundle_limit(tmp_path):
             **kwargs, destination=tmp_path / "large", feedback=(_event(path=path, line=2),),
         )
     assert not (tmp_path / "large").exists()
+
+
+def test_review_checkouts_accept_aliased_parent_but_reject_symlink_roots(tmp_path):
+    real = tmp_path / "real"
+    base, head = real / "base", real / "head"
+    base.mkdir(parents=True)
+    head.mkdir()
+    config = _write_project(base)
+    _write_project(head)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    path = "l10n/messages_ru.properties"
+    bundle = build_evidence_bundle(
+        destination=tmp_path / "result", repo_root=head, trusted_source_root=base,
+        trusted_pipeline_config_path=config, repository="acme/widgets", pr_number=12,
+        head_sha="a" * 40, base_sha="b" * 40, feedback=(_event(path=path, line=1),),
+        changed_paths=(path,), allowed_path_globs=("l10n/*.properties",),
+        comparison=ReviewComparison(alias / "base", alias / "head", frozenset()),
+    )
+    assert set(json.loads((bundle.root / "localization.json").read_text())[0]["entries"]) == {"safe"}
+    linked_base = tmp_path / "linked-base"
+    linked_base.symlink_to(base, target_is_directory=True)
+    with pytest.raises(EvidenceError, match="regular directory"):
+        ReviewComparison(linked_base, head, frozenset())
