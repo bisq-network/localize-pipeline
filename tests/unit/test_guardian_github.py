@@ -4100,3 +4100,14 @@ def test_closed_confirmation_refuses_old_full_pages_at_bound(monkeypatch: pytest
                 upper_bound=CLOSED_UPPER, max_prs_per_poll=10,
             )
     assert pages == [1, 2]
+
+
+@pytest.mark.parametrize(("side", "line", "expected"), [
+    ("LEFT", 9, None), ("RIGHT", None, None), ("RIGHT", 4, 4),
+])
+def test_feedback_anchor_uses_only_current_right_side(side, line, expected):
+    revision = guardian_github._parse_feedback(
+        "acme/widgets", 12, FeedbackKind.REVIEW_COMMENT,
+        {"id": 44, "side": side, "line": line, "original_line": 9},
+    )
+    assert revision.line == expected

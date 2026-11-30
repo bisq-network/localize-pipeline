@@ -627,10 +627,10 @@ def _parse_feedback(
         or payload.get("created_at")
         or ""
     )
-    raw_line = payload.get("line")
-    if raw_line is None:
-        raw_line = payload.get("original_line")
-    line = _optional_int(raw_line, label="feedback line")
+    # Only a right-side, current position identifies a line in the reviewed head.
+    line = None
+    if payload.get("side") != "LEFT":
+        line = _optional_int(payload.get("line"), label="feedback line")
     return FeedbackRevision(
         repository=repository,
         pull_number=pull_number,

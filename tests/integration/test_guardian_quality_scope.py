@@ -20,7 +20,7 @@ controller_runtime = runtime
 
 
 @pytest.mark.parametrize("valid_kind", ["machine", "reviewer"])
-def test_invalid_machine_only_path_is_removed_without_narrowing_reviewer_authority(
+def test_rebuilt_bundle_omits_rejected_findings_and_unreviewed_translations(
     tmp_path, controller_runtime, valid_kind,
 ):
     base, head, checkout, provider, broker, _sequence = controller_runtime
@@ -47,9 +47,9 @@ def test_invalid_machine_only_path_is_removed_without_narrowing_reviewer_authori
             manifest = json.loads((task.evidence_dir / "manifest.json").read_text())
             localization = json.loads((task.evidence_dir / "localization.json").read_text())
             paths = {item["path"] for item in localization}
-            expected = {TARGET_PATH} if valid_kind == "machine" else {TARGET_PATH, SECOND_TARGET_PATH}
-            assert set(manifest["files"]) == paths == expected
-            assert ("invalid-only-path-context" in (task.evidence_dir / "changes.diff").read_text()) == (valid_kind == "reviewer")
+            assert set(manifest["files"]) == paths == {TARGET_PATH}
+            assert set(localization[0]["entries"]) == {"greeting"}
+            assert all("invalid-only-path-context" not in file.read_text() for file in task.evidence_dir.iterdir())
             assert not (task.evidence_dir.parent / "bundle").exists()
             observer = kwargs.pop("success_observer", None)
             def add_private_overlap(result):

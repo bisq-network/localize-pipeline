@@ -8,9 +8,8 @@ still decide whether a candidate warrants an edit.
 from dataclasses import replace
 import json
 
-from localize.formats import get_localization_adapter, load_localization_format
 from localize.guardian.evidence import (
-    EvidenceError, _localization_payload, _safe_relative_file, _yaml_mapping,
+    EvidenceError, ReviewComparison, _localization_payload, _safe_relative_file, _yaml_mapping,
 )
 from localize.guardian.models import FeedbackEvent
 from localize.guardian.policy import _load_glossary
@@ -75,11 +74,15 @@ are private events, never projections of arbitrary public text.
             legacy_keys.update((report["path"], item["key"]) for item in report["findings"])
     events = []
     evidence_bytes = 0
+    comparison = ReviewComparison(
+        base_root, head_root,
+        frozenset(path for path, change in scope.changed_files.items() if change.status == "added"),
+    )
     for raw_path in sorted(scope.path_locales):
         # Keep only one checked file's localization data in memory. The
         # cumulative finding caps below still apply to the complete PR.
         payload, _paths, _locales = _localization_payload(
-            repo_root=head_root, source_root=base_root,
+            repo_root=head_root, source_root=base_root, comparison=comparison,
             paths=(raw_path,), allowed_path_globs=policy.allowed_path_globs,
             profiles=profiles, locale_codes=locale_codes,
             max_file_bytes=MAX_PRIVATE_EVIDENCE_BYTES,
@@ -87,18 +90,9 @@ are private events, never projections of arbitrary public text.
         )
         file_data = payload[0]
         path, locale = file_data["path"], file_data["locale"]
-        base_values = {}
-        if scope.changed_files[path].status != "added":
-            _normalized, base_file = _safe_relative_file(
-                path, repo_root=base_root, allowed_path_globs=policy.allowed_path_globs,
-                max_bytes=MAX_PRIVATE_EVIDENCE_BYTES,
-            )
-            adapter = get_localization_adapter(load_localization_format(file_data["format"]))
-            _lines, base_values = adapter.parse_file(str(base_file))
         for key, pair in sorted(file_data["entries"].items()):
             source, target = pair["source"], pair["target"]
-            if ((path, key) in legacy_keys or base_values.get(key) == target
-                    or is_ignored_key(key, ignored_patterns)):
+            if (path, key) in legacy_keys or is_ignored_key(key, ignored_patterns):
                 continue
             categories = deterministic_categories(
                 key, source, target, config.get("brand_technical_glossary") or (),

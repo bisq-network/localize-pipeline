@@ -50,7 +50,7 @@ from localize.guardian.codex import (
 from localize.guardian.deadline import PollDeadline, PollDeadlineExceeded
 from localize.guardian.diagnostics import record_failure
 from localize.guardian.reporting import held_report_reason, quiet_clean_review, quiet_reviewer_reply, reviewer_followup_kind, report_body, report_disposition, report_key, summary_body
-from localize.guardian.evidence import EVIDENCE_CONTRACT_VERSION, EvidenceBundle, build_evidence_bundle
+from localize.guardian.evidence import EVIDENCE_CONTRACT_VERSION, EvidenceBundle, ReviewComparison, build_evidence_bundle
 from localize.guardian.real_data_impact import (
     RealDataCorpus,
     RealDataCorpusError,
@@ -149,7 +149,7 @@ _ASSESSMENT_PROMPT = (
 )
 _HISTORICAL_ASSESSMENT_PROMPT = (
     "Read INSTRUCTIONS.md and the complete sanitized evidence bundle. "
-    "This is a closed-pull-request assessment: the review feedback and diff "
+    "This is a closed-pull-request assessment: the feedback and before_review/at_review values "
     "are historical evidence only, while localization.json contains the exact "
     "source and target values from the independently captured current base. "
     "Determine independently whether each historical defect still exists on "
@@ -677,6 +677,7 @@ class _HistoricalIntake:
     """Authorized immutable history inputs prepared by one old-base checkout."""
 
     old_scope: _TargetScope
+    historical_base: HistoricalRevision
     historical_head: HistoricalRevision
     authorized: AuthorizedFeedback
     tombstones: tuple[FeedbackEvent, ...]
@@ -1864,20 +1865,6 @@ def _trusted_tombstones(
     return tuple(events)
 
 
-def _diff_text(
-    paths: Sequence[str],
-    changed_files: Mapping[str, ChangedFile],
-) -> str:
-    sections: list[str] = []
-    for path in sorted(paths):
-        patch = changed_files[path].patch
-        sections.append(
-            f"diff --git a/{path} b/{path}\n"
-            + (patch.rstrip("\n") + "\n" if patch else "[patch unavailable]\n")
-        )
-    return "".join(sections)
-
-
 def _source_values(bundle: EvidenceBundle) -> dict[tuple[str, str], str]:
     try:
         payload = json.loads(
@@ -3024,6 +3011,7 @@ class GuardianController:
             return _HistoricalIntake(
                 old_scope=old_scope,
                 historical_head=historical_head,
+                historical_base=historical_base,
                 authorized=authorized,
                 tombstones=tombstones,
                 historical_digest=_historical_pull_revision_digest(
@@ -4600,26 +4588,27 @@ class GuardianController:
                         evidence_kwargs["trusted_config_bundle_digest"] = (
                             current_scope.config_bundle_digest
                         )
-                    bundle = self.evidence_builder(
-                        destination=Path(temporary_directory) / "bundle",
-                        repo_root=current_workspace.path,
-                        trusted_pipeline_config_path=current_scope.config_path,
-                        repository=policy.base_repo,
-                        pr_number=snapshot.pull_request.number,
-                        head_sha=snapshot.pull_request.head_sha,
-                        base_sha=snapshot.pull_request.base_sha,
-                        feedback=events,
-                        changed_paths=changed_paths,
-                        allowed_path_globs=policy.allowed_path_globs,
-                        diff_text=_diff_text(
-                            changed_paths,
-                            old_scope.changed_files,
-                        ),
-                        trusted_config_root=current_scope.config_root,
-                        trusted_source_root=current_workspace.path,
-                        expected_source_locale=policy.source_locale,
-                        **evidence_kwargs,
-                    )
+                    with self.historical_checkout_factory(intake.historical_base) as review_base:
+                        bundle = self.evidence_builder(
+                            comparison=ReviewComparison(
+                                review_base.path, head_workspace.path,
+                                frozenset(p for p in changed_paths if old_scope.changed_files[p].status == "added"),
+                            ),
+                            destination=Path(temporary_directory) / "bundle",
+                            repo_root=current_workspace.path,
+                            trusted_pipeline_config_path=current_scope.config_path,
+                            repository=policy.base_repo,
+                            pr_number=snapshot.pull_request.number,
+                            head_sha=snapshot.pull_request.head_sha,
+                            base_sha=snapshot.pull_request.base_sha,
+                            feedback=events,
+                            changed_paths=changed_paths,
+                            allowed_path_globs=policy.allowed_path_globs,
+                            trusted_config_root=current_scope.config_root,
+                            trusted_source_root=current_workspace.path,
+                            expected_source_locale=policy.source_locale,
+                            **evidence_kwargs,
+                        )
                     result = self._assessment_result(
                         bundle=bundle,
                         policy=policy,
@@ -6648,14 +6637,15 @@ class GuardianController:
         }
         events = tuple(event for event, _revision in actionable)
         revisions = tuple(revision for _event, revision in actionable)
-        event_locales = {event.locale for event in events}
-        changed_paths = tuple(
-            sorted(
-                path
-                for path, locale in scope.path_locales.items()
-                if locale in event_locales
-            )
-        )
+        def feedback_paths(items: Sequence[FeedbackEvent]) -> tuple[str, ...]:
+            named_paths = {event.path for event in items if event.path is not None}
+            general_locales = {event.locale for event in items if event.path is None}
+            return tuple(sorted(
+                path for path, locale in scope.path_locales.items()
+                if path in named_paths or locale in general_locales
+            ))
+
+        changed_paths = feedback_paths(events)
         try:
             evidence_parent = self.evidence_root
             if evidence_parent is not None:
@@ -6671,6 +6661,10 @@ class GuardianController:
                     )
                 bundle_arguments = dict(
                     repo_root=head_workspace.path,
+                    comparison=ReviewComparison(
+                        base_workspace.path, head_workspace.path,
+                        frozenset(p for p in changed_paths if scope.changed_files[p].status == "added"),
+                    ),
                     trusted_pipeline_config_path=scope.config_path,
                     repository=policy.base_repo,
                     pr_number=snapshot.pull_request.number,
@@ -6679,7 +6673,6 @@ class GuardianController:
                     feedback=events,
                     changed_paths=changed_paths,
                     allowed_path_globs=policy.allowed_path_globs,
-                    diff_text=_diff_text(changed_paths, scope.changed_files),
                     trusted_config_root=scope.config_root,
                     trusted_source_root=scope.source_root,
                     expected_source_locale=policy.source_locale,
@@ -6734,10 +6727,9 @@ class GuardianController:
                         ).values()
                         for path in targets
                     }
-                    changed_paths = tuple(path for path in changed_paths if path in authorized_paths)
+                    changed_paths = tuple(path for path in feedback_paths(events) if path in authorized_paths)
                     bundle_arguments.update(
                         feedback=events, changed_paths=changed_paths,
-                        diff_text=_diff_text(changed_paths, scope.changed_files),
                     )
                     bundle = self.evidence_builder(
                         destination=Path(temporary_directory) / "verified-bundle", **bundle_arguments,

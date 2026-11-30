@@ -5,8 +5,14 @@ import pytest
 import yaml
 
 import localize.guardian.evidence as evidence_module
-from localize.guardian.evidence import EvidenceError, build_evidence_bundle
+from localize.guardian.evidence import EvidenceError, ReviewComparison, build_evidence_bundle
 from localize.guardian.models import FeedbackEvent
+
+
+def _bundle(**kwargs):
+    head = kwargs["repo_root"]
+    kwargs.setdefault("comparison", ReviewComparison(head, head, frozenset(kwargs["changed_paths"])))
+    return build_evidence_bundle(**kwargs)
 
 
 def _write_project(root: Path) -> Path:
@@ -85,13 +91,13 @@ def test_localization_budget_stops_before_parsing_later_files(tmp_path, monkeypa
 
     monkeypatch.setattr(evidence_module, "get_localization_adapter", adapter_for)
     with pytest.raises(EvidenceError, match="size limit"):
-        build_evidence_bundle(
+        _bundle(
             destination=tmp_path / "evidence", repo_root=tmp_path,
             trusted_pipeline_config_path=config, repository="acme/widgets",
             pr_number=12, head_sha="a" * 40, base_sha="b" * 40,
-            feedback=(_event(),),
+            feedback=tuple(_event(locale=loc, event_id=loc) for loc in ("ru", "de", "fr")),
             changed_paths=tuple(f"l10n/messages_{locale}.properties" for locale in ("ru", "de", "fr")),
-            allowed_path_globs=("l10n/*.properties",), diff_text="", max_bytes=1500,
+            allowed_path_globs=("l10n/*.properties",), max_bytes=1500,
         )
     assert "messages_de.properties" in parsed
     assert "messages_fr.properties" not in parsed
@@ -104,6 +110,7 @@ def test_localization_budget_counts_exact_utf8_json_bytes(tmp_path, margin):
     config = _write_project(tmp_path)
     (tmp_path / "l10n/messages_en.properties").write_text('safe=Quoted "é"\n')
     kwargs = dict(
+        comparison=ReviewComparison(tmp_path, tmp_path, frozenset({"l10n/messages_ru.properties"})),
         repo_root=tmp_path, source_root=tmp_path,
         paths=("l10n/messages_ru.properties",), allowed_path_globs=("l10n/*.properties",),
         profiles=evidence_module.load_localization_profiles(yaml.safe_load(config.read_text())),
@@ -118,9 +125,9 @@ def test_localization_budget_counts_exact_utf8_json_bytes(tmp_path, margin):
         assert evidence_module._localization_payload(**kwargs, max_payload_bytes=size + margin) == expected
 
 
-@pytest.mark.parametrize("diff_bytes", [3_500_000, 4 * 1024 * 1024])
+@pytest.mark.parametrize("feedback_bytes", [3_500_000, 4 * 1024 * 1024])
 def test_default_evidence_limit_supports_large_polls_but_remains_bounded(
-    tmp_path, diff_bytes
+    tmp_path, feedback_bytes
 ):
     """Accept measured multi-locale evidence sizes, never unbounded input."""
     repo = tmp_path / "repo"
@@ -128,13 +135,14 @@ def test_default_evidence_limit_supports_large_polls_but_remains_bounded(
     config = _write_project(repo)
     destination = tmp_path / "evidence"
     kwargs = dict(
+        comparison=ReviewComparison(repo, repo, frozenset({"l10n/messages_ru.properties"})),
         destination=destination, repo_root=repo,
         trusted_pipeline_config_path=config, repository="acme/widgets",
         pr_number=12, head_sha="a" * 40, base_sha="b" * 40,
-        feedback=(_event(),), changed_paths=("l10n/messages_ru.properties",),
-        allowed_path_globs=("l10n/*.properties",), diff_text="x" * diff_bytes,
+        feedback=(_event(body="x" * feedback_bytes),), changed_paths=("l10n/messages_ru.properties",),
+        allowed_path_globs=("l10n/*.properties",),
     )
-    if diff_bytes < 4 * 1024 * 1024:
+    if feedback_bytes < 4 * 1024 * 1024:
         result = build_evidence_bundle(**kwargs)
         assert result.root == destination.resolve()
     else:
@@ -150,7 +158,7 @@ def test_builds_minimal_machine_readable_bundle_with_untrusted_feedback(tmp_path
     config = _write_project(repo)
     destination = tmp_path / "evidence"
 
-    result = build_evidence_bundle(
+    result = _bundle(
         destination=destination,
         repo_root=repo,
         trusted_pipeline_config_path=config,
@@ -158,13 +166,9 @@ def test_builds_minimal_machine_readable_bundle_with_untrusted_feedback(tmp_path
         pr_number=12,
         head_sha="a" * 40,
         base_sha="b" * 40,
-        feedback=(_event(),),
+        feedback=(_event(path="l10n/messages_ru.properties", line=1),),
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text=(
-            "diff --git a/l10n/messages_ru.properties b/l10n/messages_ru.properties\n"
-            "-safe=Старый %0\n+safe=Новый %0\n"
-        ),
     )
 
     assert result.root == destination.resolve()
@@ -199,14 +203,11 @@ def test_builds_minimal_machine_readable_bundle_with_untrusted_feedback(tmp_path
             "path": "l10n/messages_ru.properties",
             "source_path": "l10n/messages_en.properties",
             "entries": {
-                "safe": {"source": "Source %0", "target": "Старый %0"},
-                "secret": {"source": "Not selected", "target": "Не выбран"},
+                "safe": {"source": "Source %0", "target": "Старый %0", "before_review": None, "at_review": "Старый %0"},
             },
         }
     ]
-    assert (destination / "changes.diff").read_text(encoding="utf-8").endswith(
-        "+safe=Новый %0\n"
-    )
+    assert "Не выбран" not in (destination / "localization.json").read_text()
 
 
 def test_evidence_includes_scoped_glossary_rules_and_invalidates_cached_assessment(tmp_path):
@@ -226,9 +227,9 @@ def test_evidence_includes_scoped_glossary_rules_and_invalidates_cached_assessme
         repo_root=repo, trusted_pipeline_config_path=config, repository="acme/widgets",
         pr_number=12, head_sha="a" * 40, base_sha="b" * 40, feedback=(_event(),),
         changed_paths=("l10n/messages_ru.properties",),
-        allowed_path_globs=("l10n/*.properties",), diff_text="safe diff",
+        allowed_path_globs=("l10n/*.properties",),
     )
-    first = build_evidence_bundle(destination=tmp_path / "first", **common)
+    first = _bundle(destination=tmp_path / "first", **common)
     rules = json.loads((first.root / "validation-rules.json").read_text())
     assert rules == {
         "translation_glossary_enforcement": "exact",
@@ -238,7 +239,7 @@ def test_evidence_includes_scoped_glossary_rules_and_invalidates_cached_assessme
     assert "validation-rules.json" in first.prompt_path.read_text()
     assert str(config.parent) not in json.dumps(rules)
     glossary.write_text(json.dumps({"ru": {"Source": "Исходник"}}))
-    second = build_evidence_bundle(destination=tmp_path / "second", **common)
+    second = _bundle(destination=tmp_path / "second", **common)
     assert second.evidence_hash != first.evidence_hash
 
 
@@ -260,12 +261,12 @@ def test_glossary_evidence_keeps_path_and_size_boundaries(tmp_path, unsafe):
         (config.parent / "glossary.json").write_text("x" * 4097)
     config.write_text(yaml.safe_dump(config_data))
     with pytest.raises(EvidenceError):
-        build_evidence_bundle(
+        _bundle(
             destination=tmp_path / "bundle", repo_root=repo,
             trusted_pipeline_config_path=config, repository="acme/widgets",
             pr_number=12, head_sha="a" * 40, base_sha="b" * 40,
             feedback=(_event(),), changed_paths=("l10n/messages_ru.properties",),
-            allowed_path_globs=("l10n/*.properties",), diff_text="safe diff", max_bytes=4096,
+            allowed_path_globs=("l10n/*.properties",), max_bytes=4096,
         )
     assert not (tmp_path / "bundle").exists()
 
@@ -288,14 +289,13 @@ def test_pipeline_config_bundle_digest_is_manifested_and_keys_the_evidence(
         feedback=(_event(),),
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text="safe diff",
     )
-    first = build_evidence_bundle(
+    first = _bundle(
         destination=tmp_path / "first",
         trusted_config_bundle_digest="1" * 64,
         **common,
     )
-    second = build_evidence_bundle(
+    second = _bundle(
         destination=tmp_path / "second",
         trusted_config_bundle_digest="2" * 64,
         **common,
@@ -323,20 +323,19 @@ def test_rejects_mixed_revisions_duplicate_ids_and_non_target_paths(tmp_path):
         base_sha="b" * 40,
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text="safe diff",
     )
     with pytest.raises(EvidenceError, match="head SHA"):
-        build_evidence_bundle(
+        _bundle(
             **common,
             feedback=(_event(head_sha="c" * 40),),
         )
     with pytest.raises(EvidenceError, match="duplicate feedback"):
-        build_evidence_bundle(
+        _bundle(
             **common,
             feedback=(_event(), _event()),
         )
     with pytest.raises(EvidenceError, match="target locale"):
-        build_evidence_bundle(
+        _bundle(
             **{**common, "changed_paths": ("l10n/messages_en.properties",)},
             feedback=(_event(),),
         )
@@ -353,7 +352,7 @@ def test_rejects_unsafe_or_out_of_scope_paths_without_creating_bundle(tmp_path, 
     destination = tmp_path / "evidence"
 
     with pytest.raises(EvidenceError, match="path"):
-        build_evidence_bundle(
+        _bundle(
             destination=destination,
             repo_root=repo,
             trusted_pipeline_config_path=config,
@@ -364,7 +363,6 @@ def test_rejects_unsafe_or_out_of_scope_paths_without_creating_bundle(tmp_path, 
             feedback=(_event(),),
             changed_paths=(path,),
             allowed_path_globs=("l10n/*.properties",),
-            diff_text="safe diff",
         )
     assert not destination.exists()
 
@@ -387,20 +385,19 @@ def test_rejects_symlinks_existing_destinations_and_oversized_data(tmp_path):
         feedback=(_event(),),
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text="safe diff",
     )
     with pytest.raises(EvidenceError, match="symbolic link"):
-        build_evidence_bundle(destination=tmp_path / "one", **kwargs)
+        _bundle(destination=tmp_path / "one", **kwargs)
 
     target.unlink()
     target.write_text("safe=Старый %0\n", encoding="utf-8")
     existing = tmp_path / "existing"
     existing.mkdir()
     with pytest.raises(EvidenceError, match="already exists"):
-        build_evidence_bundle(destination=existing, **kwargs)
+        _bundle(destination=existing, **kwargs)
 
     with pytest.raises(EvidenceError, match="input limit"):
-        build_evidence_bundle(
+        _bundle(
             destination=tmp_path / "large",
             max_bytes=20,
             **kwargs,
@@ -424,7 +421,7 @@ def test_rejects_oversized_localization_file_before_parsing(tmp_path, monkeypatc
     )
 
     with pytest.raises(EvidenceError, match="1024-byte input limit"):
-        build_evidence_bundle(
+        _bundle(
             destination=tmp_path / "evidence",
             repo_root=repo,
             trusted_pipeline_config_path=config,
@@ -435,7 +432,6 @@ def test_rejects_oversized_localization_file_before_parsing(tmp_path, monkeypatc
             feedback=(_event(),),
             changed_paths=("l10n/messages_ru.properties",),
             allowed_path_globs=("l10n/*.properties",),
-            diff_text="safe diff",
             max_bytes=1024,
         )
 
@@ -447,7 +443,7 @@ def test_never_copies_unrelated_repository_files(tmp_path):
     (repo / ".env").write_text("OPENAI_API_KEY=do-not-copy", encoding="utf-8")
     destination = tmp_path / "evidence"
 
-    build_evidence_bundle(
+    _bundle(
         destination=destination,
         repo_root=repo,
         trusted_pipeline_config_path=config,
@@ -458,7 +454,6 @@ def test_never_copies_unrelated_repository_files(tmp_path):
         feedback=(_event(),),
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text="safe diff",
     )
 
     combined = b"\n".join(path.read_bytes() for path in destination.iterdir())
@@ -479,7 +474,7 @@ def test_evidence_uses_source_values_from_the_exact_trusted_base(tmp_path):
     )
     destination = tmp_path / "evidence"
 
-    build_evidence_bundle(
+    _bundle(
         destination=destination,
         repo_root=head,
         trusted_source_root=base,
@@ -493,7 +488,6 @@ def test_evidence_uses_source_values_from_the_exact_trusted_base(tmp_path):
         feedback=(_event(),),
         changed_paths=("l10n/messages_ru.properties",),
         allowed_path_globs=("l10n/*.properties",),
-        diff_text="safe diff",
     )
 
     localization = json.loads(
@@ -512,7 +506,7 @@ def test_rejects_symlinked_path_ancestors(tmp_path):
     (repo / "l10n").symlink_to(real_l10n, target_is_directory=True)
 
     with pytest.raises(EvidenceError, match="symbolic link"):
-        build_evidence_bundle(
+        _bundle(
             destination=tmp_path / "evidence",
             repo_root=repo,
             trusted_pipeline_config_path=config,
@@ -523,5 +517,103 @@ def test_rejects_symlinked_path_ancestors(tmp_path):
             feedback=(_event(),),
             changed_paths=("l10n/messages_ru.properties",),
             allowed_path_globs=("l10n/*.properties",),
-            diff_text="safe diff",
         )
+
+
+def test_review_selects_inline_entry_and_keeps_unrelated_values_out(tmp_path):
+    base, head = tmp_path / "base", tmp_path / "head"
+    base.mkdir()
+    head.mkdir()
+    config = _write_project(base)
+    _write_project(head)
+    path = "l10n/messages_ru.properties"
+    (head / path).write_text("safe=updated\\\n  continuation\nsecret=unrelated edit\n")
+    bundle = _bundle(
+        destination=tmp_path / "evidence", repo_root=head, trusted_source_root=base,
+        trusted_pipeline_config_path=config, repository="acme/widgets", pr_number=12,
+        head_sha="a" * 40, base_sha="b" * 40,
+        feedback=(_event(path=path, line=2),), changed_paths=(path,),
+        allowed_path_globs=("l10n/*.properties",),
+        comparison=evidence_module.ReviewComparison(base, head, frozenset()),
+    )
+    data = json.loads((bundle.root / "localization.json").read_text())
+    assert set(data[0]["entries"]) == {"safe"}
+    assert data[0]["entries"]["safe"]["target"] == "updatedcontinuation"
+    assert "unrelated edit" not in "".join(p.read_text() for p in bundle.root.iterdir())
+
+
+@pytest.mark.parametrize("added_file", [False, True])
+def test_unanchored_feedback_uses_semantic_json_changes_from_exact_revisions(tmp_path, added_file):
+    base, head = tmp_path / "base", tmp_path / "head"
+    base.mkdir()
+    head.mkdir()
+    config = _write_project(base)
+    _write_project(head)
+    policy = yaml.safe_load(config.read_text())
+    policy["localization_format"] = "json"
+    config.write_text(yaml.safe_dump(policy))
+    path = "l10n/messages_ru.json"
+    source = {"group": {"edit": "English", "keep": "Same", "new": "Added"}}
+    (base / "l10n/messages_en.json").write_text(json.dumps(source))
+    if not added_file:
+        (base / path).write_text('{"group":{"keep":"same","edit":"old"}}')
+    (head / path).write_text(json.dumps({"group": {"new": "", "edit": "new", "keep": "same"}}, indent=2))
+    bundle = build_evidence_bundle(
+        destination=tmp_path / "evidence", repo_root=head, trusted_source_root=base,
+        trusted_pipeline_config_path=config, repository="acme/widgets", pr_number=12,
+        head_sha="a" * 40, base_sha="b" * 40, feedback=(_event(),), changed_paths=(path,),
+        allowed_path_globs=("l10n/*.json",),
+        comparison=ReviewComparison(base, head, frozenset({path}) if added_file else frozenset()),
+    )
+    entries = json.loads((bundle.root / "localization.json").read_text())[0]["entries"]
+    assert set(entries) == ({"/group/edit", "/group/new", "/group/keep"} if added_file else {"/group/edit", "/group/new"})
+    assert entries["/group/new"]["before_review"] is None
+    assert entries["/group/new"]["target"] == ""
+
+
+def test_untrusted_base_translation_symlink_is_rejected_before_emitting_bundle(tmp_path):
+    base, head = tmp_path / "base", tmp_path / "head"
+    base.mkdir()
+    head.mkdir()
+    config = _write_project(base)
+    _write_project(head)
+    path = "l10n/messages_ru.properties"
+    (base / path).unlink()
+    (base / path).symlink_to(head / path)
+    with pytest.raises(EvidenceError, match="symbolic link"):
+        build_evidence_bundle(
+            destination=tmp_path / "evidence", repo_root=head, trusted_source_root=base,
+            trusted_pipeline_config_path=config, repository="acme/widgets", pr_number=12,
+            head_sha="a" * 40, base_sha="b" * 40, feedback=(_event(),), changed_paths=(path,),
+            allowed_path_globs=("l10n/*.properties",), comparison=ReviewComparison(base, head, frozenset()),
+        )
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_only_reviewed_values_count_toward_the_bundle_limit(tmp_path):
+    base, head = tmp_path / "base", tmp_path / "head"
+    base.mkdir()
+    head.mkdir()
+    config = _write_project(base)
+    _write_project(head)
+    path = "l10n/messages_ru.properties"
+    large = "x" * 9000
+    (base / "l10n/messages_en.properties").write_text(f"small=Small\nlarge={large}\n")
+    (base / path).write_text(f"small=before\nlarge={large}0\n")
+    (head / path).write_text(f"small=after\nlarge={large}1\n")
+    kwargs = dict(
+        repo_root=head, trusted_source_root=base, trusted_pipeline_config_path=config,
+        repository="acme/widgets", pr_number=12, head_sha="a" * 40, base_sha="b" * 40,
+        changed_paths=(path,), allowed_path_globs=("l10n/*.properties",),
+        comparison=ReviewComparison(base, head, frozenset()), max_bytes=16384,
+    )
+    bundle = build_evidence_bundle(
+        **kwargs, destination=tmp_path / "small", feedback=(_event(path=path, line=1),),
+    )
+    assert sum(p.stat().st_size for p in bundle.root.iterdir()) <= kwargs["max_bytes"]
+    assert large not in (bundle.root / "localization.json").read_text()
+    with pytest.raises(EvidenceError, match="size limit"):
+        build_evidence_bundle(
+            **kwargs, destination=tmp_path / "large", feedback=(_event(path=path, line=2),),
+        )
+    assert not (tmp_path / "large").exists()

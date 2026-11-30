@@ -97,7 +97,7 @@ def test_open_phase_precedes_observe_history_using_current_values_without_writes
         )
         values = localization[0]["entries"]["greeting"]
         evidence.append(
-            (kwargs["diff_text"], values["source"], values["target"])
+            (values["before_review"], values["source"], values["target"])
         )
         return bundle
 
@@ -136,7 +136,7 @@ def test_open_phase_precedes_observe_history_using_current_values_without_writes
     assert outcome.pull_requests_seen == 1
     assert outcome.historical_pull_requests_seen == 1
     assert outcome.historical_pull_requests_completed == 1
-    assert "historical-old" in evidence[1][0]
+    assert evidence[1][0] == "Историческая база %0 (%1). %2 %3"
     assert evidence[1][1:] == (
         "Push to %0 was rejected (%1). %2 %3",
         "Старый %0 был отклонён (%1). %2 %3",
