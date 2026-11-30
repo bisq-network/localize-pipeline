@@ -636,6 +636,9 @@ def test_partial_glossary_alternative_explicitly_holds_remaining_edits(
         target = root / TARGET_PATH
         target.write_text(target.read_text() + "alpha=Старый альфа\n")
 
+    feedback = (_feedback(body="Also review `alpha`."),)
+    provider.snapshots = (_snapshot(feedback=feedback),)
+
     class AlternativeDriver(TwoReplacementCodexDriver):
         @staticmethod
         def _with_alpha(result):
@@ -670,7 +673,7 @@ def test_partial_glossary_alternative_explicitly_holds_remaining_edits(
             "1 remaining correction needs maintainer approval" in reply.body
             for reply in broker.feedback_reports.values()
         )
-        provider.snapshots = (_snapshot(pull=_pull(head_sha=COMMIT_SHA)),)
+        provider.snapshots = (_snapshot(pull=_pull(head_sha=COMMIT_SHA), feedback=feedback),)
         second = controller.poll_once()
         assert second.failures == () and second.applied_commits == ()
         assert state.feedback_reporting_counts()[1] == 1

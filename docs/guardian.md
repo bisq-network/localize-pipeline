@@ -320,6 +320,12 @@ data controls, and organizational policy permit the transfer.
 
 The Guardian uses the non-interactive `codex exec` interface described in the
 [official Codex documentation](https://learn.chatgpt.com/docs/non-interactive-mode).
+Guardian compares the original PR base and head. It includes the keys named by quality findings or
+reviewers, and the translation at a current inline comment when the adapter can identify its line.
+For broader feedback it includes changed translations in the relevant file or locale. Historical
+assessments show the original values alongside the current translation. GitHub patch context and
+unrelated file entries are excluded. The complete assessment bundle is limited to 4 MiB.
+
 It runs the assessment with a sanitized evidence directory and a fixed JSON
 Schema. A custom `guardian_evidence` permission profile grants minimal
 filesystem reads plus read access to the evidence workspace. The driver uses
