@@ -274,10 +274,11 @@ class ReviewComparison:
 
 def _key_at_line(lines: Sequence[dict], line: int) -> str | None:
     for entry in lines:
-        if entry.get("type") != "entry" or "line_number" not in entry:
+        # JSON entries have ordinal line numbers but no physical source text.
+        text = entry.get("original_entry_text")
+        if entry.get("type") != "entry" or "line_number" not in entry or text is None:
             continue
         start = entry["line_number"] + 1
-        text = entry["original_entry_text"]
         length = text.count("\n") + (not text.endswith("\n"))
         if start <= line < start + length:
             return entry["key"]

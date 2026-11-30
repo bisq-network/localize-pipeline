@@ -542,8 +542,13 @@ def test_review_selects_inline_entry_and_keeps_unrelated_values_out(tmp_path):
     assert "unrelated edit" not in "".join(p.read_text() for p in bundle.root.iterdir())
 
 
-@pytest.mark.parametrize("added_file", [False, True])
-def test_unanchored_feedback_uses_semantic_json_changes_from_exact_revisions(tmp_path, added_file):
+@pytest.mark.parametrize(("added_file", "comment", "expected_keys"), [
+    (False, {}, {"/group/edit", "/group/new"}),
+    (True, {}, {"/group/edit", "/group/new", "/group/keep"}),
+    (False, {"line": 1}, {"/group/edit", "/group/new"}),
+    (False, {"line": 1, "body": "Please review `/group/new`."}, {"/group/new"}),
+])
+def test_json_feedback_uses_named_keys_or_semantic_changes(tmp_path, added_file, comment, expected_keys):
     base, head = tmp_path / "base", tmp_path / "head"
     base.mkdir()
     head.mkdir()
@@ -561,12 +566,13 @@ def test_unanchored_feedback_uses_semantic_json_changes_from_exact_revisions(tmp
     bundle = build_evidence_bundle(
         destination=tmp_path / "evidence", repo_root=head, trusted_source_root=base,
         trusted_pipeline_config_path=config, repository="acme/widgets", pr_number=12,
-        head_sha="a" * 40, base_sha="b" * 40, feedback=(_event(),), changed_paths=(path,),
+        head_sha="a" * 40, base_sha="b" * 40,
+        feedback=(_event(path=path if comment else None, **comment),), changed_paths=(path,),
         allowed_path_globs=("l10n/*.json",),
         comparison=ReviewComparison(base, head, frozenset({path}) if added_file else frozenset()),
     )
     entries = json.loads((bundle.root / "localization.json").read_text())[0]["entries"]
-    assert set(entries) == ({"/group/edit", "/group/new", "/group/keep"} if added_file else {"/group/edit", "/group/new"})
+    assert set(entries) == expected_keys
     assert entries["/group/new"]["before_review"] is None
     assert entries["/group/new"]["target"] == ""
 
