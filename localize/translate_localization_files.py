@@ -614,7 +614,16 @@ def extract_texts_to_translate(
                 and current_target_hash == current_source_hash
                 and previous_target_hash != current_source_hash
             )
-            should_translate_failed_status = previous_status == "failed"
+            # The failed run published a localized fallback, and another
+            # localized value (e.g. a reviewed fix) has replaced it since.
+            # Retrying would overwrite that value.
+            failed_target_replaced = (
+                previous_target_hash is not None
+                and previous_target_hash != current_source_hash
+                and current_target_hash != previous_target_hash
+                and not is_source_identical
+            )
+            should_translate_failed_status = previous_status == "failed" and not failed_target_replaced
             should_translate_existing = (
                 # New keys synchronized in this run should always be translated.
                 should_translate_newly_added

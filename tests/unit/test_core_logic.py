@@ -685,6 +685,40 @@ class TestRetryHandling(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(indices, [0])
         self.assertEqual(keys, ['key_existing'])
 
+    def test_extract_texts_to_translate_keeps_reviewed_value_after_failed_run(self):
+        """A reviewed fix of a failed key's localized output is kept (bisq-mobile#1811)."""
+        key = 'mobile.networkInfo.connect.topology.connectedVia'
+        source = 'You are connected via'
+        failed_output = 'आप इसके माध्यम से जुड़े हैं'
+        reviewed = 'आप निम्न के माध्यम से जुड़े हैं'
+        cases = (
+            # The failed run published a draft; a reviewer replaced it.
+            (failed_output, reviewed, []),
+            # The failed draft is still on disk.
+            (failed_output, failed_output, [key]),
+            # The failed run published the source; the target on disk is not attested.
+            (source, reviewed, [key]),
+        )
+
+        for recorded_target, target, expected_keys in cases:
+            with self.subTest(recorded_target=recorded_target, target=target):
+                parsed_lines = [{'type': 'entry', 'key': key, 'value': target, 'line_number': 0}]
+                file_ledger_entries = {
+                    key: {
+                        'source_hash': compute_ledger_hash(source),
+                        'target_hash': compute_ledger_hash(recorded_target),
+                        'status': 'failed'
+                    }
+                }
+                _texts, _indices, keys = extract_texts_to_translate(
+                    parsed_lines,
+                    {key: source},
+                    {key: target},
+                    file_ledger_entries=file_ledger_entries
+                )
+
+                self.assertEqual(keys, expected_keys)
+
     def test_extract_texts_to_translate_retries_when_target_regresses_to_source(self):
         """Previously translated keys should be retried if target falls back to source text."""
         parsed_lines = [

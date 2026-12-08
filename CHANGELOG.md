@@ -35,6 +35,12 @@ stable `1.0.0`, minor releases may still refine public APIs with migration notes
 
 ### Fixed
 
+- Stop re-translating a key whose failed run published a localized fallback
+  once another translation has replaced that fallback, such as a reviewed fix
+  merged with the translation PR. The ledger kept the key marked failed, so
+  every run retried it and overwrote the fix (bisq-mobile#1811). A failed key
+  is still retried when its target is the failed output, the source text or
+  empty, or when the failed run published the source text.
 - Stop the run when the config file exists but cannot be used: invalid
   YAML, content that is not a mapping of settings (for example a list or an
   explicit `null`), text that is not UTF-8, or a file that cannot be read,
