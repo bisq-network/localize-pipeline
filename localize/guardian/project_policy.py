@@ -7,7 +7,7 @@ an acceptance control, and a replay does not establish linguistic correctness.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, astuple, dataclass, fields, replace
 import hashlib
 import json
 import os
@@ -40,7 +40,8 @@ commit, sign, publish, or edit an active configuration. The only accepted output
 is an object with an entries array (1 to 10 entries). Each entry has exactly:
 locale, key, source_value, forbidden_value, evidence_feedback_ids (an array).
 All values are literal text. Choose exact locale/key/source combinations from
-observations in request.json and cite its feedback IDs. Propose only full known
+observations in request.json and cite its feedback IDs. When observation_fields
+is present, it names each observation row's columns in order. Propose only full known
 bad target values established by reviewer evidence, never a word/regex matching
 all translations. Do not forbid current or accepted alternatives merely because
 they differ from one suggested correction. Return no Python, regex, arbitrary
@@ -251,10 +252,19 @@ def validate_policy_manifest(payload: str | bytes, *, context: PolicyContext,
 
 def policy_request(context: PolicyContext, *, feedback: list[dict[str, Any]]) -> bytes:
     """Provide observations and exact feedback, excluding unrelated config secrets."""
-    result = json.dumps(dict(observations=[asdict(entry) for entry in context.entries],
-                             accepted_source_identical_translations=context.accepted,
-                             existing_semantic_quality_rules=context.existing_rules,
-                             feedback=feedback), ensure_ascii=True, sort_keys=True).encode()
+    request = dict(observations=[asdict(entry) for entry in context.entries],
+                   accepted_source_identical_translations=context.accepted,
+                   existing_semantic_quality_rules=context.existing_rules,
+                   feedback=feedback)
+    result = json.dumps(request, ensure_ascii=True, sort_keys=True).encode()
+    if len(result) <= MAX_PROPOSAL_BYTES:
+        return result  # Preserve the identity of previously captured proposals.
+
+    # Large scopes repeat the same field names for every observation. Store
+    # them once, preserving all values and their order for the author.
+    request['observation_fields'] = [field.name for field in fields(TranslationChange)]
+    request['observations'] = [astuple(entry) for entry in context.entries]
+    result = json.dumps(request, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()
     if len(result) > MAX_PROPOSAL_BYTES:
         raise PolicyProposalError('Policy author evidence exceeds its byte bound.')
     return result
