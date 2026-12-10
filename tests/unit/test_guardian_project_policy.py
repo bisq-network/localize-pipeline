@@ -143,3 +143,29 @@ def test_existing_rule_identity_or_exact_predicate_is_not_redefined(tmp_path):
         with pytest.raises(PolicyProposalError, match='existing'):
             validate_policy_manifest(manifest(), context=replace(context, existing_rules=(existing,)),
                                      evidence_ids=('review_comment:42',))
+
+
+def test_large_policy_request_keeps_every_observation_inside_the_same_byte_limit(tmp_path):
+    from dataclasses import asdict, replace
+    from localize.guardian.project_policy import MAX_PROPOSAL_BYTES, policy_request
+
+    context = build_policy_context(corpus(tmp_path), bundle_digest='a' * 64)
+    entries = tuple(
+        replace(context.entries[0], key=f'messages.topic.{i}', source_value='s' * 64,
+                new_value='t' * 64, old_value=None)
+        for i in range(1100)
+    )
+    context = replace(context, entries=entries)
+    feedback = [{'feedback_id': 'review_comment:42', 'body': 'Review the wording.'}]
+    payload = policy_request(context, feedback=feedback)
+    assert len(payload) <= MAX_PROPOSAL_BYTES
+    request = json.loads(payload)
+    assert request['feedback'] == feedback
+    assert request['accepted_source_identical_translations'] == context.accepted
+    assert request['existing_semantic_quality_rules'] == list(context.existing_rules)
+    assert [
+        dict(zip(request['observation_fields'], row, strict=True))
+        for row in request['observations']
+    ] == [asdict(entry) for entry in entries]
+    with pytest.raises(PolicyProposalError, match='byte bound'):
+        policy_request(context, feedback=[{'body': 'x' * MAX_PROPOSAL_BYTES}])
